@@ -1,0 +1,37 @@
+name: APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Lugat-APK-loyiha.zip'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build
+        run: |
+          mkdir proj
+          unzip -q Lugat-APK-loyiha.zip -d proj
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          URL="https://$OWNER.github.io/$REPO/"
+          sed -i "s|https://YOUR_USER.github.io/YOUR_REPO/|$URL|" proj/app/src/main/res/values/strings.xml
+          cp index.html proj/app/src/main/assets/index.html
+          cd proj
+          gradle assembleRelease --no-daemon
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk
+          name: Lugat daftari APK
+          files: proj/app/build/outputs/apk/release/app-release.apk
