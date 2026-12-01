@@ -1,0 +1,10 @@
+name = "ustoz"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[kv_namespaces]]
+binding = "VOCAB"
+id = "c8bea0086755496aa621c3f943b47357"
