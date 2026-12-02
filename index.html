@@ -292,7 +292,7 @@ html:has(.wrap.ch){overflow:hidden}
 .rkbody{flex:1;overflow:auto;display:flex;flex-direction:column;gap:14px;padding-bottom:10px;-webkit-overflow-scrolling:touch}
 .hero{border-radius:22px;padding:16px;color:#fff;background:linear-gradient(135deg,#3a5bff,#8a4dff 60%,#d14dff);box-shadow:0 12px 30px rgba(90,70,255,.3);display:grid;gap:12px}
 .hero .tp{display:flex;align-items:center;gap:12px}
-.hero .nm{flex:1;min-width:0}.hero .nm b{display:block;font-size:1.25rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hero .nm small{opacity:.85;font-size:.82rem}
+.hero .nm{flex:1;min-width:0}.hero .nm b{display:block;font-size:1.25rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hero .nm small{display:block;opacity:.88;font-size:.82rem;line-height:1.35}
 .hero .tp button{background:rgba(255,255,255,.2);color:#fff;border:0;height:38px;min-width:38px;padding:0;border-radius:12px;font-size:1rem}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stats div{background:rgba(255,255,255,.17);border-radius:14px;padding:8px 4px;text-align:center}.stats b{display:block;font-size:1.2rem}.stats small{font-size:.72rem;opacity:.88}
 .seg{position:relative;display:grid;grid-template-columns:1fr 1fr;background:var(--btn);border-radius:14px;padding:4px}
@@ -301,11 +301,11 @@ html:has(.wrap.ch){overflow:hidden}
 .seg button{position:relative;border:0;background:transparent;height:40px;font-weight:800;border-radius:11px;color:var(--ink)}
 .rkmeta{text-align:center;color:var(--muted);font-size:.85rem;margin-top:-4px}
 .pod{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:8px;align-items:end}
-.pod .p{display:grid;justify-items:center;gap:3px;text-align:center;padding:10px 4px;border-radius:18px;background:var(--paper);border:1px solid var(--line);animation:rkin .35s both}
+.pod .p{display:grid;justify-items:center;gap:5px;text-align:center;padding:10px 4px;border-radius:18px;background:var(--paper);border:1px solid var(--line);animation:rkin .35s both}
 .pod .p.f{padding-bottom:18px;border-color:#f5b400;box-shadow:0 8px 22px rgba(245,180,0,.22)}
 .pod .md{font-size:1.5rem;line-height:1}.pod .n{font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.92rem}.pod .x{font-weight:800;color:var(--accent);font-size:.9rem}
 .row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:14px;background:var(--paper);border:1px solid var(--line);animation:rkin .3s both}
-.row.me,.rkme.me{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
+.row.mine,.rkme.mine{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
 .row .rn{width:30px;text-align:center;font-weight:800;color:var(--muted)}
 .row .nm{flex:1;min-width:0;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row .nm small{color:var(--muted);font-weight:600;margin-left:4px}
 .row .xp{font-weight:800}
@@ -900,7 +900,7 @@ function rkLoad(){var r=document.getElementById("rkr");if(r)r.disabled=true;
  .catch(function(){if(!rkD){var b=document.getElementById("rkb");if(b){b.innerHTML='<div class="rkem"><div style="font-size:2rem">📡</div><div>Reyting hozircha ochilmadi.<br>Internetni tekshiring.</div><button class="prim" id="rkq" style="height:48px">Qayta urinish</button></div>';document.getElementById("rkq").onclick=rkLoad}}})
  .then(function(){var r2=document.getElementById("rkr");if(r2)r2.disabled=false})}
 function rkPaint(d){var b=document.getElementById("rkb");if(!b)return;var m=d.me||{},tot=m.total!=null?m.total:S.xp;
- b.innerHTML='<div class="hero"><div class="tp">'+av(LB.name||"?",54)+'<div class="nm"><b>'+lbEsc(LB.name)+'</b><small>🔥 '+S.streak+' kun · Kod: '+lbCode()+'</small></div><button id="rke" aria-label="Laqabni o’zgartirish">✎</button><button id="rkc" aria-label="Kodni nusxalash">⧉</button></div><div class="stats"><div><b>'+tot+'</b><small>⭐ Jami XP</small></div><div><b>'+(m.rank_week?"#"+m.rank_week:"—")+'</b><small>Week</small></div><div><b>'+(m.rank_total?"#"+m.rank_total:"—")+'</b><small>Top</small></div></div></div><div class="seg'+(lbTab==="total"?" t":"")+'" id="rks"><i></i><button data-k="week">Week</button><button data-k="total">Top</button></div><div class="rkmeta" id="rkq2"></div><div id="rkl"></div>';
+ b.innerHTML='<div class="hero"><div class="tp">'+av(LB.name||"?",54)+'<div class="nm"><b>'+lbEsc(LB.name)+'</b><small>🔥 '+S.streak+' kun</small><small>Kod: '+lbCode()+'</small></div><button id="rke" aria-label="Laqabni o’zgartirish">✎</button><button id="rkc" aria-label="Kodni nusxalash">⧉</button></div><div class="stats"><div><b>'+tot+'</b><small>⭐ Jami XP</small></div><div><b>'+(m.rank_week?"#"+m.rank_week:"—")+'</b><small>Week</small></div><div><b>'+(m.rank_total?"#"+m.rank_total:"—")+'</b><small>Top</small></div></div></div><div class="seg'+(lbTab==="total"?" t":"")+'" id="rks"><i></i><button data-k="week">Week</button><button data-k="total">Top</button></div><div class="rkmeta" id="rkq2"></div><div id="rkl"></div>';
  document.getElementById("rke").onclick=function(){nick("rename")};
  document.getElementById("rkc").onclick=function(){var c=lbCode(),bt=this,ok2=function(){bt.textContent="✓";setTimeout(function(){bt.textContent="⧉"},1200)};try{navigator.clipboard.writeText(c).then(ok2,function(){prompt("Kodingiz:",c)})}catch(e){prompt("Kodingiz:",c)}};
  var sg=document.getElementById("rks");sg.onclick=function(e){var x=e.target.closest("button");if(!x)return;lbTab=x.dataset.k;lbN=20;sg.classList.toggle("t",lbTab==="total");rkList(d)};
@@ -910,11 +910,11 @@ function rkList(d){var t=lbTab==="week"?d.week:d.total,m=d.me||{},me=(LB.name||"
  if(!t.length){L.innerHTML='<div class="rkem"><div style="font-size:2.2rem">🚀</div><div>'+(lbTab==="week"?"Bu hafta hali hech kim yo’q.<br>Birinchi bo’ling!":"Hali hech kim yo’q.")+'</div><button class="prim" id="rkg" style="height:48px">Dars boshlash</button></div>';document.getElementById("rkg").onclick=function(){rkClose();setTimeout(function(){var x=document.querySelector('.tabs .tab[data-t="d"]');if(x)x.click()},50)}}
  else{
   if(t.length>=3){var o=[1,0,2],md=["🥈","🥇","🥉"];h+='<div class="pod">'+o.map(function(i,k){var r=t[i];return'<div class="p'+(i===0?" f":"")+'" style="animation-delay:'+k*.06+'s">'+av(r.name,i===0?52:42)+'<div class="md">'+md[k]+'</div><div class="n">'+lbEsc(r.name)+'</div><div class="x">⭐ '+r.xp+'</div></div>'}).join("")+'</div>';st=3}
-  h+='<div class="rkl">';t.slice(st,lbN).forEach(function(r,i){h+='<div class="row'+(r.name.toLowerCase()===me?" me":"")+'" style="animation-delay:'+Math.min(i,10)*.03+'s"><span class="rn">'+(st+i+1)+'</span>'+av(r.name,34)+'<span class="nm">'+lbEsc(r.name)+(r.streak>1?'<small>🔥'+r.streak+'</small>':"")+'</span><span class="xp">⭐ '+r.xp+'</span></div>'});h+='</div>';
+  h+='<div class="rkl">';t.slice(st,lbN).forEach(function(r,i){h+='<div class="row'+(r.name.toLowerCase()===me?" mine":"")+'" style="animation-delay:'+Math.min(i,10)*.03+'s"><span class="rn">'+(st+i+1)+'</span>'+av(r.name,34)+'<span class="nm">'+lbEsc(r.name)+(r.streak>1?'<small>🔥'+r.streak+'</small>':"")+'</span><span class="xp">⭐ '+r.xp+'</span></div>'});h+='</div>';
   if(t.length>lbN)h+='<button id="rkmo" style="height:46px">Davomini ko’rish</button>';
   L.innerHTML=h;var mo=document.getElementById("rkmo");if(mo)mo.onclick=function(){lbN+=20;rkList(d)}}
  var rk=lbTab==="week"?m.rank_week:m.rank_total,xp=lbTab==="week"?m.week:m.total;
- document.getElementById("rkm").innerHTML='<div class="rkme me">'+av(LB.name||"?",34)+'<span class="nm">'+lbEsc(LB.name)+'</span><span>'+(rk?"#"+rk+" · ":"")+'⭐ '+(xp||0)+'</span></div>'}
+ document.getElementById("rkm").innerHTML='<div class="rkme mine">'+av(LB.name||"?",34)+'<span class="nm">'+lbEsc(LB.name)+'</span><span>'+(rk?"#"+rk+" · ":"")+'⭐ '+(xp||0)+'</span></div>'}
 
 /* --- Dars bosh ekranidagi kichik tugma --- */
 function lbDraw(){var box=document.getElementById("lbx");if(!box||typeof AI_URL!=="string")return;
