@@ -1,6 +1,6 @@
 // Cloudflare Worker: Ustoz Sam (AI) — kalit shu yerda yashirin turadi.
 // Kalitlar kodga yozilmaydi: Settings → Variables and Secrets → KEYS (hamma kalit shu yerda, vergul bilan).
-// Kalit qaysi xizmatniki ekanini o'zi taniydi: AIza=Gemini, gsk_=Groq, csk-=Cerebras, sk-or-=OpenRouter, 32 belgi=Mistral.
+// Kalit qaysi xizmatniki ekanini o'zi taniydi: AIza/AQ.=Gemini, gsk_=Groq, csk-=Cerebras, sk-or-=OpenRouter, 32 belgi=Mistral.
 // Taniy olmasa: "mistral:KALIT" ko'rinishida yozing. Tekshirish: worker manzili + /?status yoki /?test
 
 const ALLOWED_ORIGINS = ["https://lutfullossr-creator.github.io"];
@@ -41,10 +41,14 @@ function reply(obj, status, origin) {
 }
 
 // ---- kalitni o'zi taniydi ----
-function detect(k) {
-  const m = k.match(/^(gemini|groq|cerebras|openrouter|mistral):(.+)$/i);
-  if (m) return { prov: m[1].toLowerCase(), key: m[2] };
-  if (/^AIza/.test(k)) return { prov: "gemini", key: k };
+function clean(k) {
+  return String(k).trim().replace(/^bearer\s+/i, "").replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:api[_-]?key|key)\s*[=:]\s*/i, "").trim();
+}
+function detect(raw) {
+  const k = clean(raw);
+  const m = k.match(/^(gemini|google|groq|cerebras|openrouter|mistral):(.+)$/i);
+  if (m) return { prov: m[1].toLowerCase() === "google" ? "gemini" : m[1].toLowerCase(), key: clean(m[2]) };
+  if (/^AIza/.test(k) || /^AQ\./.test(k)) return { prov: "gemini", key: k };
   if (/^gsk_/.test(k)) return { prov: "groq", key: k };
   if (/^csk-/.test(k)) return { prov: "cerebras", key: k };
   if (/^sk-or-/.test(k)) return { prov: "openrouter", key: k };
@@ -53,16 +57,48 @@ function detect(k) {
 }
 function parseKeys(env) {
   const raw = String(env.KEYS || "") + "," + String(env.GEMINI_KEYS || "");
-  const out = [], seen = new Set(), n = {};
+  const out = [], seen = new Set(), n = {}, unknown = [];
   for (const k of raw.split(/[\s,;]+/).filter(Boolean)) {
-    if (seen.has(k)) continue;
-    seen.add(k);
     const d = detect(k);
-    if (!d.prov) { n.noma_lum = (n.noma_lum || 0) + 1; continue; }
+    if (!d.key || seen.has(d.key)) continue;
+    seen.add(d.key);
+    if (!d.prov) { unknown.push(d.key); continue; }
     n[d.prov] = (n[d.prov] || 0) + 1;
     out.push({ prov: d.prov, key: d.key, id: d.prov + "#" + n[d.prov] });
   }
-  return { lanes: out, counts: n };
+  return { lanes: out, counts: n, unknown };
+}
+// Taniy olmagan kalitni o'zi sinab ko'radi: qaysi xizmatda ishlasa, o'shaniki deb oladi
+const probed = new Map();
+async function probeKey(key) {
+  const c = probed.get(key);
+  if (c && (c.prov || Date.now() - c.at < 60000)) return c.prov;
+  const tryOne = async (prov) => {
+    try {
+      const r = prov === "gemini"
+        ? await fetch(GEMINI + "/models?pageSize=1", { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(6000) })
+        : await fetch(OAI[prov].url + "/models", { headers: { Authorization: "Bearer " + key }, signal: AbortSignal.timeout(6000) });
+      return r.ok ? prov : "";
+    } catch (e) { return ""; }
+  };
+  const res = await Promise.all(["gemini", "groq", "cerebras", "mistral"].map(tryOne));
+  const prov = res.find(Boolean) || "";
+  probed.set(key, { prov, at: Date.now() });
+  return prov;
+}
+async function resolveLanes(env) {
+  const r = parseKeys(env);
+  for (const key of r.unknown) {
+    const prov = await probeKey(key);
+    if (prov) { r.counts[prov] = (r.counts[prov] || 0) + 1; r.lanes.push({ prov, key, id: prov + "#" + r.counts[prov] }); }
+    else r.counts.noma_lum = (r.counts.noma_lum || 0) + 1;
+  }
+  return r;
+}
+async function errInfo(res, key) {
+  let m = "";
+  try { const j = await res.json(); const e = j && j.error; m = e ? String(e.message || e) : ""; } catch (e) {}
+  return m.split(key).join("***").slice(0, 140);
 }
 
 // ---- Gemini ----
@@ -113,27 +149,36 @@ function modelsFor(prov, key, ctx) {
   return list;
 }
 async function callGemini(key, model, prompt, max) {
-  for (const thinkingOff of [true, false]) {
+  const variants = [{ think: true, sys: true }, { think: false, sys: true }, { think: false, sys: false }];
+  let last = { status: 400 };
+  for (let i = 0; i < variants.length; i++) {
+    const v = variants[i];
     const cfg = { temperature: 0.7, maxOutputTokens: max || 400 };
-    if (thinkingOff) cfg.thinkingConfig = { thinkingBudget: 0 };
+    if (v.think) cfg.thinkingConfig = { thinkingBudget: 0 };
+    const body = { contents: [{ role: "user", parts: [{ text: v.sys ? prompt : SYSTEM + "\n\n" + prompt }] }], generationConfig: cfg };
+    if (v.sys) body.systemInstruction = { parts: [{ text: SYSTEM }] };
     let res;
     try {
-      res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
+      res = await fetch(GEMINI + "/models/" + model + ":generateContent", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(max > 400 ? 15000 : 7000),
       });
-    } catch (e) { return { status: 0 }; }
-    if (res.status === 400 && thinkingOff) continue;
-    if (!res.ok) return { status: res.status };
+    } catch (e) { return { status: 0, msg: "tarmoq xatosi" }; }
+    if (res.status === 400 && i < variants.length - 1) {
+      last = { status: 400, msg: await errInfo(res, key) };
+      if (/API key|api_key/i.test(last.msg)) return last;
+      continue;
+    }
+    if (!res.ok) return { status: res.status, msg: await errInfo(res, key) };
     let j = null;
     try { j = await res.json(); } catch (e) {}
     const parts = (j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
     const text = parts.map((p) => p.text || "").join("").trim();
     return text ? { text } : { status: 204 };
   }
-  return { status: 400 };
+  return last;
 }
 async function callOAI(prov, key, model, prompt, max) {
   let res;
@@ -144,8 +189,8 @@ async function callOAI(prov, key, model, prompt, max) {
       body: JSON.stringify({ model, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], temperature: 0.7, max_tokens: max || 400 }),
       signal: AbortSignal.timeout(max > 400 ? 15000 : 7000),
     });
-  } catch (e) { return { status: 0 }; }
-  if (!res.ok) return { status: res.status };
+  } catch (e) { return { status: 0, msg: "tarmoq xatosi" }; }
+  if (!res.ok) return { status: res.status, msg: await errInfo(res, key) };
   let j = null;
   try { j = await res.json(); } catch (e) {}
   const text = String((j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || "").trim();
@@ -168,7 +213,8 @@ async function generate(prompt, lanes, ctx, max, prefer) {
       const r = await call(l, m, prompt, max);
       if (r.text) { good[l.prov] = m; return r.text; }
       lastCodes.push(l.prov + ":" + r.status);
-      if (r.status === 401 || r.status === 403) { cooldown.set(kid, Date.now() + 10 * 60000); break; }
+      if (r.status === 401 || r.status === 403 || (r.status === 400 && /API key|api_key|invalid.*key/i.test(r.msg || ""))) { cooldown.set(kid, Date.now() + 10 * 60000); break; }
+      if (r.status === 400 || r.status === 404) delete mc[l.prov]; // model ro'yxatini qayta qidiradi
       cooldown.set(cid, Date.now() + (r.status === 404 ? 30 * 60000 : 60000));
     }
   }
@@ -176,12 +222,17 @@ async function generate(prompt, lanes, ctx, max, prefer) {
 }
 
 async function runTest(lanes, ctx) {
-  if (testCache.data && Date.now() - testCache.at < 60000) return testCache.data;
+  if (testCache.data && Date.now() - testCache.at < 15000) return testCache.data;
   const out = {};
   await Promise.all(lanes.map(async (l) => {
-    const m = modelsFor(l.prov, l.key, ctx)[0];
-    const r = await call(l, m, "Say OK");
-    out[l.id] = r.text ? "ok (" + m + ")" : "xato " + r.status + " (" + m + ")";
+    let last = "";
+    for (const m of modelsFor(l.prov, l.key, ctx).slice(0, 3)) {
+      const r = await call(l, m, "Say OK");
+      if (r.text) { out[l.id] = "ok (" + m + ")"; return; }
+      last = "xato " + r.status + (r.msg ? " - " + r.msg : "") + " (" + m + ")";
+      if (r.status === 401 || r.status === 403 || /API key|api_key/i.test(r.msg || "")) { last += " -> kalit noto'g'ri yoki to'liq ko'chirilmagan"; break; }
+    }
+    out[l.id] = last;
   }));
   testCache = { at: Date.now(), data: out };
   return out;
@@ -208,7 +259,7 @@ function addRows(vocab, have, t) {
   return n;
 }
 async function grow(env, ctx) {
-  const { lanes } = parseKeys(env);
+  const { lanes } = await resolveLanes(env);
   if (!lanes.length || !env.VOCAB) return { ok: false, sabab: !env.VOCAB ? "KV ulanmagan" : "kalit yoq" };
   const last = await kvGet(env, "last", 0);
   if (Date.now() - last < 5 * 60000) return { ok: false, sabab: "5 daqiqa kuting" };
@@ -239,7 +290,7 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: okOrigin ? corsHeaders(origin) : {} });
     if (req.method === "GET") {
       const q = new URL(req.url).searchParams;
-      const { lanes, counts } = parseKeys(env);
+      const { lanes, counts } = await resolveLanes(env);
       if (q.has("vocab")) return new Response(JSON.stringify({ v: await kvGet(env, "vocab", []), tips: await kvGet(env, "tips", {}) }), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" } });
       if (q.has("grow")) return reply(await grow(env, ctx), 200, "");
       if (q.has("status")) return reply({ kalitlar: counts, oxirgi_xatolar: lastCodes }, 200, "");
@@ -280,7 +331,7 @@ export default {
       const vocab = await kvGet(env, "vocab", []);
       const f = vocab.find((x) => x[0].toLowerCase() === w.toLowerCase());
       if (f) return reply({ ok: true, w: f, dup: true }, 200, origin);
-      const { lanes } = parseKeys(env);
+      const { lanes } = await resolveLanes(env);
       const out = await generate('The learner typed this word: "' + w + '" (it may be English, Uzbek, Russian or Tajik). If it is a real, appropriate, common word, reply ONLY with a JSON array: [english word in lowercase base form, Uzbek pronunciation of the English word in Latin letters, Uzbek translation in Latin script, Tajik translation in Cyrillic, type (one letter: n noun, v verb, a adjective, d other), Russian translation]. If it is not a real word, is a personal name, or is inappropriate, reply exactly: []. No other text.', lanes, ctx);
       const x = out && jparse(out, "[", "]");
       if (!Array.isArray(x) || x.length < 6 || !x.slice(0, 6).every((y) => typeof y === "string" && y.length > 0 && y.length < 40) || !/^[A-Za-z' -]+$/.test(x[0])) return reply({ error: "nomalum" }, 422, origin);
@@ -301,7 +352,7 @@ export default {
       const known = (Array.isArray(body.have) ? body.have : []).slice(0, 400).filter((x) => typeof x === "string" && x.length < 30).map((x) => x.toLowerCase());
       known.forEach((x) => have.add(x));
       const topic = typeof body.topic === "string" && /^[\p{L} ]{2,25}$/u.test(body.topic.trim()) ? body.topic.trim() : TOPICS[Math.floor(Math.random() * TOPICS.length)];
-      const { lanes } = parseKeys(env);
+      const { lanes } = await resolveLanes(env);
       const out = await generate(wordsPrompt(topic, 10, known.slice(0, 120).concat(vocab.slice(-40).map((x) => x[0])).join(", ")), lanes, ctx, 1200, "gemini");
       const before = vocab.length, added = addRows(vocab, have, out);
       if (!out) return reply({ error: "busy", codes: lastCodes.slice(0, 6).join(",") }, 503, origin);
@@ -311,7 +362,7 @@ export default {
     const prompt = String((body && body.prompt) || "").slice(0, 4000);
     if (!prompt) return reply({ error: "bad" }, 400, origin);
 
-    const { lanes } = parseKeys(env);
+    const { lanes } = await resolveLanes(env);
     if (!lanes.length) return reply({ error: "setup", codes: "kalit-yoq" }, 500, origin);
 
     const text = await generate(prompt, lanes, ctx);
@@ -319,4 +370,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v2 - binding qayta ulash
+// v3 - kalitni o'zi taniydi va xatoni ko'rsatadi
