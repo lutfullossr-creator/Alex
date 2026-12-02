@@ -284,6 +284,73 @@ async function grow(env, ctx) {
   return { ok: true, mavzu: topic, qoshildi: added, jami: vocab.length };
 }
 
+// ---- Reyting (D1: DB) ----
+const DAY_CAP = 800; // bir o'yinchi kuniga ko'pi bilan shuncha XP olishi mumkin (firibgarlikdan himoya)
+const BAD = /(fuck|shit|bitch|asshole|porn|nigg|xuy|huy|pidor|blyat|blya|suka|jalab|qanjiq|skay|sikaman|sikay|ammanga|onangni|ongni|dalbayob|ahmoq|tentak)/;
+let dbReady = false, topCache = { at: 0, n: 0, wk: "", data: null };
+function tz5() { return new Date(Date.now() + 5 * 3600000); } // O'zbekiston vaqti
+function dayKey() { return tz5().toISOString().slice(0, 10); }
+function weekKey() { const d = tz5(), diff = (d.getUTCDay() + 6) % 7; return new Date(d.getTime() - diff * 86400000).toISOString().slice(0, 10); }
+function cleanName(n) {
+  const s = String(n || "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
+  if (!/^[\p{L}\p{N} _.-]{2,16}$/u.test(s)) return "";
+  const t = s.toLowerCase().replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/@/g, "a").replace(/[ _.-]/g, "");
+  return BAD.test(t) ? "" : s;
+}
+function cleanId(x) { const id = String(x || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return /^[A-Z0-9]{8}$/.test(id) ? id : ""; }
+async function dbInit(env) {
+  if (dbReady) return true;
+  if (!env.DB) return false;
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, wk TEXT NOT NULL DEFAULT '', week INTEGER NOT NULL DEFAULT 0, dy TEXT NOT NULL DEFAULT '', dayxp INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, claim INTEGER NOT NULL DEFAULT 0, upd INTEGER NOT NULL DEFAULT 0)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_total ON players(total DESC)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_week ON players(wk, week DESC)").run();
+    dbReady = true;
+    return true;
+  } catch (e) { return false; }
+}
+async function lbSubmit(env, s) {
+  const id = cleanId(s && s.id);
+  if (!id) return { error: "id" };
+  const name = cleanName(s.name);
+  if (!name) return { error: "name" };
+  const xp = Math.max(0, Math.min(1e7, Math.floor(Number(s.xp) || 0)));
+  const streak = Math.max(0, Math.min(10000, Math.floor(Number(s.streak) || 0)));
+  const now = Date.now(), wk = weekKey(), dy = dayKey();
+  const row = await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(id).first();
+  if (!row) {
+    const gain = Math.min(xp, DAY_CAP);
+    await env.DB.prepare("INSERT INTO players (id,name,total,wk,week,dy,dayxp,streak,claim,upd) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id, name, gain, wk, gain, dy, gain, streak, xp, now).run();
+    return { ok: true, gain };
+  }
+  if (now - row.upd < 3000) return { error: "slow" };
+  const dayxp = row.dy === dy ? row.dayxp : 0, week = row.wk === wk ? row.week : 0;
+  const gain = Math.max(0, Math.min(Math.max(0, xp - row.claim), DAY_CAP - dayxp));
+  await env.DB.prepare("UPDATE players SET name=?, total=?, wk=?, week=?, dy=?, dayxp=?, streak=?, claim=?, upd=? WHERE id=?").bind(name, row.total + gain, wk, week + gain, dy, dayxp + gain, streak, xp, now, id).run();
+  return { ok: true, gain };
+}
+async function lbTop(env, n, id) {
+  const wk = weekKey();
+  if (!topCache.data || topCache.n !== n || topCache.wk !== wk || Date.now() - topCache.at > 15000) {
+    const [w, t] = await Promise.all([
+      env.DB.prepare("SELECT name, week AS xp, streak FROM players WHERE wk=? AND week>0 ORDER BY week DESC, upd ASC LIMIT ?").bind(wk, n).all(),
+      env.DB.prepare("SELECT name, total AS xp, streak FROM players WHERE total>0 ORDER BY total DESC, upd ASC LIMIT ?").bind(n).all(),
+    ]);
+    topCache = { at: Date.now(), n, wk, data: { week: w.results || [], total: t.results || [] } };
+  }
+  const out = { week: topCache.data.week, total: topCache.data.total, wk };
+  if (id) {
+    const me = await env.DB.prepare("SELECT name, total, wk, week, streak FROM players WHERE id=?").bind(id).first();
+    if (me) {
+      const wxp = me.wk === wk ? me.week : 0;
+      const rt = await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE total>?").bind(me.total).first();
+      const rw = wxp > 0 ? await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE wk=? AND week>?").bind(wk, wxp).first() : null;
+      out.me = { name: me.name, total: me.total, week: wxp, streak: me.streak, rank_total: (rt ? rt.c : 0) + 1, rank_week: rw ? rw.c + 1 : 0 };
+    }
+  }
+  return out;
+}
+
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(grow(env, ctx)); },
   async fetch(req, env, ctx) {
@@ -292,6 +359,12 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: okOrigin ? corsHeaders(origin) : {} });
     if (req.method === "GET") {
       const q = new URL(req.url).searchParams;
+      if (q.has("top")) {
+        const ro = okOrigin ? origin : "";
+        if (!(await dbInit(env))) return reply({ error: "db" }, 503, ro);
+        try { return reply(await lbTop(env, Math.min(50, Math.max(0, parseInt(q.get("top")) || 0)), cleanId(q.get("id"))), 200, ro); }
+        catch (e) { return reply({ error: "db" }, 503, ro); }
+      }
       const { lanes, counts, tahlil } = await resolveLanes(env);
       if (q.has("vocab")) return new Response(JSON.stringify({ v: await kvGet(env, "vocab", []), tips: await kvGet(env, "tips", {}) }), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" } });
       if (q.has("grow")) return reply(await grow(env, ctx), 200, "");
@@ -311,6 +384,11 @@ export default {
 
     let body;
     try { body = await req.json(); } catch (e) { return reply({ error: "bad" }, 400, origin); }
+    if (body && body.score && typeof body.score === "object") {
+      if (!(await dbInit(env))) return reply({ error: "db" }, 503, origin);
+      try { return reply(await lbSubmit(env, body.score), 200, origin); }
+      catch (e) { return reply({ error: "db" }, 503, origin); }
+    }
     if (body && body.stat && typeof body.stat === "object") {
       const st = await kvGet(env, "stat", {});
       let n = 0;
@@ -372,4 +450,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v4 - yashirin belgilarni tozalaydi, noma'lum kalitni tahlil qiladi
+// v5 - reyting (D1)
