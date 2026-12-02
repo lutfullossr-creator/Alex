@@ -285,7 +285,7 @@ async function grow(env, ctx) {
 }
 
 // ---- Reyting (D1: DB) ----
-const DAY_CAP = 800; // bir o'yinchi kuniga ko'pi bilan shuncha XP olishi mumkin (firibgarlikdan himoya)
+const DAY_CAP = 1200; // bir o'yinchi kuniga ko'pi bilan shuncha XP olishi mumkin (firibgarlikdan himoya)
 const BAD = /(fuck|shit|bitch|asshole|porn|nigg|xuy|huy|pidor|blyat|blya|suka|jalab|qanjiq|skay|sikaman|sikay|ammanga|onangni|ongni|dalbayob|ahmoq|tentak)/;
 let dbReady = false, topCache = { at: 0, n: 0, wk: "", data: null };
 function tz5() { return new Date(Date.now() + 5 * 3600000); } // O'zbekiston vaqti
@@ -305,6 +305,7 @@ async function dbInit(env) {
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, wk TEXT NOT NULL DEFAULT '', week INTEGER NOT NULL DEFAULT 0, dy TEXT NOT NULL DEFAULT '', dayxp INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, claim INTEGER NOT NULL DEFAULT 0, upd INTEGER NOT NULL DEFAULT 0)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_total ON players(total DESC)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_week ON players(wk, week DESC)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_name ON players(lower(name))").run();
     dbReady = true;
     return true;
   } catch (e) { return false; }
@@ -318,6 +319,8 @@ async function lbSubmit(env, s) {
   const streak = Math.max(0, Math.min(10000, Math.floor(Number(s.streak) || 0)));
   const now = Date.now(), wk = weekKey(), dy = dayKey();
   const row = await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(id).first();
+  const dup = await env.DB.prepare("SELECT id FROM players WHERE lower(name)=lower(?) AND id!=? LIMIT 1").bind(name, id).first();
+  if (dup) return { error: "taken" };
   if (!row) {
     const gain = Math.min(xp, DAY_CAP);
     await env.DB.prepare("INSERT INTO players (id,name,total,wk,week,dy,dayxp,streak,claim,upd) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id, name, gain, wk, gain, dy, gain, streak, xp, now).run();
@@ -325,20 +328,22 @@ async function lbSubmit(env, s) {
   }
   if (now - row.upd < 3000) return { error: "slow" };
   const dayxp = row.dy === dy ? row.dayxp : 0, week = row.wk === wk ? row.week : 0;
-  const gain = Math.max(0, Math.min(Math.max(0, xp - row.claim), DAY_CAP - dayxp));
-  await env.DB.prepare("UPDATE players SET name=?, total=?, wk=?, week=?, dy=?, dayxp=?, streak=?, claim=?, upd=? WHERE id=?").bind(name, row.total + gain, wk, week + gain, dy, dayxp + gain, streak, xp, now, id).run();
+  const d = xp - row.claim; // musbat: yutuq (kunlik limit bilan), manfiy: xato uchun jarima (bir martada ko'pi bilan -100)
+  const gain = d >= 0 ? Math.max(0, Math.min(d, DAY_CAP - dayxp)) : Math.max(d, -100);
+  await env.DB.prepare("UPDATE players SET name=?, total=?, wk=?, week=?, dy=?, dayxp=?, streak=?, claim=?, upd=? WHERE id=?").bind(name, Math.max(0, row.total + gain), wk, Math.max(0, week + gain), dy, Math.max(0, dayxp + gain), streak, xp, now, id).run();
   return { ok: true, gain };
 }
 async function lbTop(env, n, id) {
   const wk = weekKey();
   if (!topCache.data || topCache.n !== n || topCache.wk !== wk || Date.now() - topCache.at > 15000) {
-    const [w, t] = await Promise.all([
+    const [w, t, cn] = await Promise.all([
       env.DB.prepare("SELECT name, week AS xp, streak FROM players WHERE wk=? AND week>0 ORDER BY week DESC, upd ASC LIMIT ?").bind(wk, n).all(),
       env.DB.prepare("SELECT name, total AS xp, streak FROM players WHERE total>0 ORDER BY total DESC, upd ASC LIMIT ?").bind(n).all(),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE total>0").first(),
     ]);
-    topCache = { at: Date.now(), n, wk, data: { week: w.results || [], total: t.results || [] } };
+    topCache = { at: Date.now(), n, wk, data: { week: w.results || [], total: t.results || [], count: cn ? cn.c : 0 } };
   }
-  const out = { week: topCache.data.week, total: topCache.data.total, wk };
+  const out = { week: topCache.data.week, total: topCache.data.total, count: topCache.data.count, wk };
   if (id) {
     const me = await env.DB.prepare("SELECT name, total, wk, week, streak FROM players WHERE id=?").bind(id).first();
     if (me) {
@@ -423,6 +428,20 @@ export default {
       await kvSet(env, "vocab", vocab.slice(-3000));
       return reply({ ok: true, w: nw }, 200, origin);
     }
+    if (body && Array.isArray(body.sent)) {
+      const ws = body.sent.slice(0, 10).filter((x) => typeof x === "string" && /^[A-Za-z' -]{1,30}$/.test(x)).map((x) => x.toLowerCase());
+      if (!ws.length) return reply({ error: "bad" }, 400, origin);
+      const hr = "s" + ip + Math.floor(Date.now() / 3600000), c = (hits.get(hr) || 0) + 1;
+      hits.set(hr, c);
+      if (c > 40) return reply({ error: "slow" }, 429, origin);
+      const { lanes } = await resolveLanes(env);
+      if (!lanes.length) return reply({ error: "setup" }, 500, origin);
+      const out = await generate("For each English word below write ONE new, original, simple sentence (A1-B1, max 9 words) that uses the word exactly as given, and replace that word with ___ . Also give the Uzbek translation of the full sentence (Latin script). Words: " + ws.join(", ") + '. Reply ONLY with a JSON array of arrays: [word, sentence with ___, Uzbek translation]. No other text.', lanes, ctx, 1200);
+      const arr = out && jparse(out, "[", "]");
+      if (!Array.isArray(arr)) return reply({ error: "busy" }, 503, origin);
+      const res = arr.filter((r) => Array.isArray(r) && r.length >= 3 && ws.includes(String(r[0]).toLowerCase()) && typeof r[1] === "string" && r[1].includes("___") && r[1].length < 90 && typeof r[2] === "string" && r[2].length < 130).map((r) => [String(r[0]).toLowerCase(), r[1].trim(), r[2].trim()]);
+      return reply({ ok: true, s: res }, 200, origin);
+    }
     if (body && body.more) {
       if (!env.VOCAB) return reply({ error: "kv" }, 503, origin);
       const hr = "m" + ip + Math.floor(Date.now() / 3600000), c = (hits.get(hr) || 0) + 1;
@@ -450,4 +469,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v5 - reyting (D1)
+// v7 - reyting sahifasi, noyob laqab
