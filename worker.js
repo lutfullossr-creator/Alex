@@ -42,7 +42,7 @@ function reply(obj, status, origin) {
 
 // ---- kalitni o'zi taniydi ----
 function clean(k) {
-  return String(k).trim().replace(/^bearer\s+/i, "").replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:api[_-]?key|key)\s*[=:]\s*/i, "").trim();
+  return String(k).replace(/[^\x21-\x7E]/g, " ").trim().replace(/^bearer\s+/i, "").replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:api[_-]?key|key)\s*[=:]\s*/i, "").trim();
 }
 function detect(raw) {
   const k = clean(raw);
@@ -58,7 +58,7 @@ function detect(raw) {
 function parseKeys(env) {
   const raw = String(env.KEYS || "") + "," + String(env.GEMINI_KEYS || "");
   const out = [], seen = new Set(), n = {}, unknown = [];
-  for (const k of raw.split(/[\s,;]+/).filter(Boolean)) {
+  for (const k of raw.split(/[^\x21-\x7E]+|[,;]+/).filter(Boolean)) {
     const d = detect(k);
     if (!d.key || seen.has(d.key)) continue;
     seen.add(d.key);
@@ -88,8 +88,10 @@ async function probeKey(key) {
 }
 async function resolveLanes(env) {
   const r = parseKeys(env);
+  r.tahlil = [];
   for (const key of r.unknown) {
     const prov = await probeKey(key);
+    if (!prov) r.tahlil.push("uzunligi " + key.length + ", boshi " + key.slice(0, 4) + "..., oxiri ..." + key.slice(-2));
     if (prov) { r.counts[prov] = (r.counts[prov] || 0) + 1; r.lanes.push({ prov, key, id: prov + "#" + r.counts[prov] }); }
     else r.counts.noma_lum = (r.counts.noma_lum || 0) + 1;
   }
@@ -290,11 +292,11 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: okOrigin ? corsHeaders(origin) : {} });
     if (req.method === "GET") {
       const q = new URL(req.url).searchParams;
-      const { lanes, counts } = await resolveLanes(env);
+      const { lanes, counts, tahlil } = await resolveLanes(env);
       if (q.has("vocab")) return new Response(JSON.stringify({ v: await kvGet(env, "vocab", []), tips: await kvGet(env, "tips", {}) }), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" } });
       if (q.has("grow")) return reply(await grow(env, ctx), 200, "");
-      if (q.has("status")) return reply({ kalitlar: counts, oxirgi_xatolar: lastCodes }, 200, "");
-      if (q.has("test")) return reply({ kalitlar: counts, natija: await runTest(lanes, ctx) }, 200, "");
+      if (q.has("status")) return reply({ kalitlar: counts, noma_lum_tavsif: tahlil, oxirgi_xatolar: lastCodes }, 200, "");
+      if (q.has("test")) return reply({ kalitlar: counts, noma_lum_tavsif: tahlil, natija: await runTest(lanes, ctx) }, 200, "");
       return new Response("ok");
     }
     if (req.method !== "POST") return reply({ error: "method" }, 405, "");
@@ -370,4 +372,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v3 - kalitni o'zi taniydi va xatoni ko'rsatadi
+// v4 - yashirin belgilarni tozalaydi, noma'lum kalitni tahlil qiladi
