@@ -8,3 +8,8 @@ crons = ["*/15 * * * *"]
 [[kv_namespaces]]
 binding = "VOCAB"
 id = "c8bea0086755496aa621c3f943b47357"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "alex"
+database_id = "c5a67229-30df-492f-afc7-0469d47a3c86"
