@@ -337,9 +337,9 @@ async function lbTop(env, n, id) {
   const wk = weekKey();
   if (!topCache.data || topCache.n !== n || topCache.wk !== wk || Date.now() - topCache.at > 15000) {
     const [w, t, cn] = await Promise.all([
-      env.DB.prepare("SELECT name, week AS xp, streak FROM players WHERE wk=? AND week>0 ORDER BY week DESC, upd ASC LIMIT ?").bind(wk, n).all(),
-      env.DB.prepare("SELECT name, total AS xp, streak FROM players WHERE total>0 ORDER BY total DESC, upd ASC LIMIT ?").bind(n).all(),
-      env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE total>0").first(),
+      env.DB.prepare("SELECT name, CASE WHEN wk=? THEN week ELSE 0 END AS xp, streak FROM players ORDER BY xp DESC, lower(name) ASC LIMIT ?").bind(wk, n).all(),
+      env.DB.prepare("SELECT name, total AS xp, streak FROM players ORDER BY total DESC, lower(name) ASC LIMIT ?").bind(n).all(),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM players").first(),
     ]);
     topCache = { at: Date.now(), n, wk, data: { week: w.results || [], total: t.results || [], count: cn ? cn.c : 0 } };
   }
@@ -348,9 +348,11 @@ async function lbTop(env, n, id) {
     const me = await env.DB.prepare("SELECT name, total, wk, week, streak FROM players WHERE id=?").bind(id).first();
     if (me) {
       const wxp = me.wk === wk ? me.week : 0;
-      const rt = await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE total>?").bind(me.total).first();
-      const rw = wxp > 0 ? await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE wk=? AND week>?").bind(wk, wxp).first() : null;
-      out.me = { name: me.name, total: me.total, week: wxp, streak: me.streak, rank_total: (rt ? rt.c : 0) + 1, rank_week: rw ? rw.c + 1 : 0 };
+      const nl = String(me.name).toLowerCase();
+      const rt = await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE total>? OR (total=? AND lower(name)<?)").bind(me.total, me.total, nl).first();
+      const wx = "(CASE WHEN wk=? THEN week ELSE 0 END)";
+      const rw = await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE " + wx + ">? OR (" + wx + "=? AND lower(name)<?)").bind(wk, wxp, wk, wxp, nl).first();
+      out.me = { name: me.name, total: me.total, week: wxp, streak: me.streak, rank_total: (rt ? rt.c : 0) + 1, rank_week: (rw ? rw.c : 0) + 1 };
     }
   }
   return out;
@@ -469,4 +471,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v7 - reyting sahifasi, noyob laqab
+// v8 - reyting: 0 XP li o'yinchilar ham ko'rinadi
