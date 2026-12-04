@@ -1,0 +1,89 @@
+name: Drive sync
+# Google Drive "Lugat" papkasidagi yangi fayllarni har 10 daqiqada GitHub'ga yuklaydi.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: drive-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Drive'dan olish va tekshirish
+        id: sync
+        env:
+          KEY: ${{ secrets.GDRIVE_API_KEY }}
+          FOLDER: 1zByCM2v_UUYgU27CgMbSAH6UUnMFhPzl
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, re, subprocess, sys, tempfile, urllib.parse, urllib.request
+          KEY = os.environ.get("KEY", "").strip()
+          FOLDER = os.environ["FOLDER"]
+          ALLOW = {"index.html", "worker.js", "sw.js", "manifest.webmanifest", "HANDOFF.md", "wrangler.toml", "icon-180.png", "icon-192.png", "icon-512.png"}
+          if not KEY:
+              print("GDRIVE_API_KEY secret qo'yilmagan, o'tkazib yuborildi."); sys.exit(0)
+          def get(url):
+              return urllib.request.urlopen(url, timeout=60).read()
+          def sh(*a):
+              return subprocess.run(a, capture_output=True, text=True)
+          def valid(name, data):
+              if len(data) < 10: return "bo'sh"
+              d = tempfile.mkdtemp()
+              if name.endswith(".png"): return None if data[:8] == b"\x89PNG\r\n\x1a\n" else "PNG emas"
+              if name.endswith(".webmanifest"):
+                  try: json.loads(data); return None
+                  except Exception as e: return "JSON xato: %s" % e
+              if name in ("worker.js", "sw.js"):
+                  p = os.path.join(d, "x.mjs"); open(p, "wb").write(data)
+                  r = sh("node", "--check", p); return None if r.returncode == 0 else r.stderr[:300]
+              if name == "index.html":
+                  t = data.decode("utf-8", "replace")
+                  if "</html>" not in t or "APP_VER" not in t: return "index.html to'liq emas"
+                  for i, m in enumerate(re.findall(r"<script(?![^>]*src=)[^>]*>([\s\S]*?)</script>", t)):
+                      p = os.path.join(d, "s%d.js" % i); open(p, "w", encoding="utf-8").write(m)
+                      r = sh("node", "--check", p)
+                      if r.returncode: return "script %d: %s" % (i, r.stderr[:300])
+              return None
+          q = urllib.parse.quote("'%s' in parents and trashed=false" % FOLDER)
+          lst = json.loads(get("https://www.googleapis.com/drive/v3/files?q=%s&fields=files(id,name,modifiedTime)&pageSize=100&key=%s" % (q, KEY)))["files"]
+          state = json.load(open(".drive-sync.json")) if os.path.exists(".drive-sync.json") else {}
+          latest = {}
+          for f in lst:
+              if f["name"] in ALLOW and (f["name"] not in latest or f["modifiedTime"] > latest[f["name"]]["modifiedTime"]): latest[f["name"]] = f
+          changed = []
+          for name, f in sorted(latest.items()):
+              if state.get(name) == f["id"]: continue
+              gt = sh("git", "log", "-1", "--format=%cI", "--", name).stdout.strip()
+              dm = datetime.datetime.fromisoformat(f["modifiedTime"].replace("Z", "+00:00"))
+              if gt and dm <= datetime.datetime.fromisoformat(gt):
+                  print("O'tkazildi (GitHub'dagi nusxa yangiroq):", name); state[name] = f["id"]; continue
+              data = get("https://www.googleapis.com/drive/v3/files/%s?alt=media&key=%s" % (f["id"], KEY))
+              err = valid(name, data)
+              if err:
+                  print("::warning::%s tekshiruvdan o'tmadi: %s" % (name, err)); continue
+              open(name, "wb").write(data); state[name] = f["id"]; changed.append(name)
+              print("Yangilandi:", name)
+          json.dump(state, open(".drive-sync.json", "w"), indent=1, sort_keys=True)
+          if changed:
+              open(os.environ.get("GITHUB_OUTPUT", "/dev/null"), "a").write("msg=Drive sync: %s\n" % ", ".join(changed))
+          else:
+              print("Yangi fayl yo'q.")
+
+          PY
+      - name: GitHub'ga yuklash
+        if: steps.sync.outputs.msg != ''
+        run: |
+          git config user.name "drive-sync"
+          git config user.email "drive-sync@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || (git commit -m "${{ steps.sync.outputs.msg }}" && git push)
