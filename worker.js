@@ -285,6 +285,8 @@ async function grow(env, ctx) {
 }
 
 // ---- Reyting (D1: DB) ----
+const REF_BONUS = 1000, REF_MIN_XP = 100; // referal: har tasdiqlangan do'st uchun +1000 ⭐; do'st kamida 100 XP ishlagach hisoblanadi
+const PHONE_DAYS = 14; // bir telefon = bitta akkaunt: shu kun ichida bir xil imzo + bir xil IP bo'lsa, bir telefon deb hisoblanadi
 const DAY_CAP = 1200; // bir o'yinchi kuniga ko'pi bilan shuncha XP olishi mumkin (firibgarlikdan himoya)
 const BAD = /(fuck|shit|bitch|asshole|porn|nigg|xuy|huy|pidor|blyat|blya|suka|jalab|qanjiq|skay|sikaman|sikay|ammanga|onangni|ongni|dalbayob|ahmoq|tentak)/;
 let dbReady = false, topCache = { at: 0, n: 0, wk: "", data: null };
@@ -303,14 +305,86 @@ async function dbInit(env) {
   if (!env.DB) return false;
   try {
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, wk TEXT NOT NULL DEFAULT '', week INTEGER NOT NULL DEFAULT 0, dy TEXT NOT NULL DEFAULT '', dayxp INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, claim INTEGER NOT NULL DEFAULT 0, upd INTEGER NOT NULL DEFAULT 0)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS devices (dh TEXT PRIMARY KEY, sh TEXT, ih TEXT, pid TEXT, t INTEGER NOT NULL DEFAULT 0)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS refs (pid TEXT PRIMARY KEY, rid TEXT NOT NULL, st INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_dev_sh ON devices(sh, ih)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_ref_rid ON refs(rid, st)").run();
+    try { await env.DB.prepare("ALTER TABLE players ADD COLUMN refcode TEXT").run(); } catch (e) {}
+    try { await env.DB.prepare("ALTER TABLE devices ADD COLUMN fh TEXT").run(); } catch (e) {}
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_dev_fh ON devices(sh, fh)").run();
+    await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS i_refcode ON players(refcode)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_total ON players(total DESC)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_week ON players(wk, week DESC)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_name ON players(lower(name))").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS bk (id TEXT PRIMARY KEY, data TEXT NOT NULL, ts INTEGER NOT NULL)").run();
     dbReady = true;
     return true;
   } catch (e) { return false; }
 }
-async function lbSubmit(env, s) {
+async function sha(env, x) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode((env.REF_SALT || "lugat-ref") + "|" + x));
+  return [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function ipPrefix(ip) { ip = String(ip || "x"); return ip.includes(":") ? ip.split(":").slice(0, 4).join(":") : ip.split(".").slice(0, 3).join("."); }
+async function ensureRef(env, id) {
+  const r = await env.DB.prepare("SELECT refcode FROM players WHERE id=?").bind(id).first();
+  if (!r) return "";
+  if (r.refcode) return r.refcode;
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (let i = 0; i < 4; i++) {
+    const u = crypto.getRandomValues(new Uint8Array(6));
+    const c = [...u].map((v) => A[v % A.length]).join("");
+    try { await env.DB.prepare("UPDATE players SET refcode=? WHERE id=? AND refcode IS NULL").bind(c, id).run(); } catch (e) { continue; }
+    const g = await env.DB.prepare("SELECT refcode FROM players WHERE id=?").bind(id).first();
+    if (g && g.refcode) return g.refcode;
+  }
+  return "";
+}
+// Qurilmani jimgina ro'yxatga olish. Javob har doim {ok:true}: foydalanuvchiga hisoblandimi yo'qmi aytilmaydi.
+async function refDevice(env, dev, ip) {
+  const id = cleanId(dev.id), did = String(dev.did || ""), sig = String(dev.sig || ""), code = String(dev.ref || "").toUpperCase();
+  if (!id || !/^[a-f0-9]{32}$/.test(did) || !/^[a-f0-9]{16,64}$/.test(sig)) return { ok: true };
+  const pl = await env.DB.prepare("SELECT id, total FROM players WHERE id=?").bind(id).first();
+  if (!pl) return { ok: true };
+  const dh = await sha(env, "d" + did), sh = await sha(env, "s" + sig), ih = await sha(env, "i" + ipPrefix(ip)), now = Date.now();
+  if (await env.DB.prepare("SELECT 1 AS x FROM devices WHERE dh=?").bind(dh).first()) return { ok: true }; // qurilma avval ko'rilgan: qayta hisoblanmaydi
+  const same = await env.DB.prepare("SELECT COUNT(*) AS c FROM devices WHERE sh=? AND ih=? AND t>?").bind(sh, ih, now - 30 * 864e5).first();
+  const ipn = await env.DB.prepare("SELECT COUNT(*) AS c FROM devices WHERE ih=? AND t>?").bind(ih, now - 864e5).first();
+  const fh = await sha(env, "f" + ip);
+  await env.DB.prepare("INSERT OR IGNORE INTO devices (dh,sh,ih,pid,t,fh) VALUES (?,?,?,?,?,?)").bind(dh, sh, ih, id, now, fh).run();
+  if (!/^[A-Z0-9]{6}$/.test(code) || (same && same.c > 0) || (ipn && ipn.c >= 6) || pl.total >= 300) return { ok: true };
+  const ref = await env.DB.prepare("SELECT id FROM players WHERE refcode=?").bind(code).first();
+  if (!ref || ref.id === id) return { ok: true };
+  const own = await env.DB.prepare("SELECT 1 AS x FROM devices WHERE pid=? AND (dh=? OR (sh=? AND ih=?)) LIMIT 1").bind(ref.id, dh, sh, ih).first();
+  if (own) return { ok: true };
+  const hr = await env.DB.prepare("SELECT COUNT(*) AS c FROM refs WHERE rid=? AND t>?").bind(ref.id, now - 3600e3).first();
+  if (hr && hr.c >= 5) return { ok: true };
+  await env.DB.prepare("INSERT OR IGNORE INTO refs (pid,rid,st,t,base) VALUES (?,?,0,?,?)").bind(id, ref.id, now, pl.total).run();
+  return { ok: true };
+}
+async function refConfirm(env, id, total) {
+  try {
+    const r = await env.DB.prepare("SELECT rid, base FROM refs WHERE pid=? AND st=0").bind(id).first();
+    if (!r || total - r.base < REF_MIN_XP) return;
+    const u = await env.DB.prepare("UPDATE refs SET st=1 WHERE pid=? AND st=0").bind(id).run();
+    if (u && u.meta && u.meta.changes > 0) await env.DB.prepare("UPDATE players SET total=total+? WHERE id=?").bind(REF_BONUS, r.rid).run();
+  } catch (e) {}
+}
+async function phoneKey(env, d, ip) {
+  if (!d || typeof d !== "object") return null;
+  const did = String(d.did || ""), sig = String(d.sig || "");
+  if (!/^[a-f0-9]{32}$/.test(did) || !/^[a-f0-9]{16,64}$/.test(sig)) return null;
+  return { dh: await sha(env, "d" + did), sh: await sha(env, "s" + sig), fh: await sha(env, "f" + ip) };
+}
+// Shu telefonda boshqa akkaunt bormi? (brauzer va ilova xotirasi alohida, shuning uchun imzo + IP bo'yicha ham qaraymiz)
+async function phoneConflict(env, k, id) {
+  if (!k) return false;
+  const ex = await env.DB.prepare("SELECT pid FROM devices WHERE dh=?").bind(k.dh).first();
+  if (ex) return !!ex.pid && ex.pid !== id;
+  const f = await env.DB.prepare("SELECT pid FROM devices WHERE sh=? AND fh=? AND pid!=? AND t>? LIMIT 1").bind(k.sh, k.fh, id, Date.now() - PHONE_DAYS * 864e5).first();
+  return !!f;
+}
+async function lbSubmit(env, s, ip) {
   const id = cleanId(s && s.id);
   if (!id) return { error: "id" };
   const name = cleanName(s.name);
@@ -319,19 +393,44 @@ async function lbSubmit(env, s) {
   const streak = Math.max(0, Math.min(10000, Math.floor(Number(s.streak) || 0)));
   const now = Date.now(), wk = weekKey(), dy = dayKey();
   const row = await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(id).first();
-  const dup = await env.DB.prepare("SELECT id FROM players WHERE lower(name)=lower(?) AND id!=? LIMIT 1").bind(name, id).first();
-  if (dup) return { error: "taken" };
-  if (!row) {
-    const gain = Math.min(xp, DAY_CAP);
-    await env.DB.prepare("INSERT INTO players (id,name,total,wk,week,dy,dayxp,streak,claim,upd) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id, name, gain, wk, gain, dy, gain, streak, xp, now).run();
-    return { ok: true, gain };
+  // laqab band-yo'qligi faqat yangi o'yinchi yoki laqab o'zgarganda tekshiriladi (bazaga ortiqcha yuklama bermaslik uchun)
+  if (!row || String(row.name).toLowerCase() !== name.toLowerCase()) {
+    const dup = await env.DB.prepare("SELECT id FROM players WHERE lower(name)=lower(?) AND id!=? LIMIT 1").bind(name, id).first();
+    if (dup) return { error: "taken" };
   }
-  if (now - row.upd < 3000) return { error: "slow" };
+  const pk = await phoneKey(env, s.d, ip).catch(() => null);
+  if (!row) {
+    if (await phoneConflict(env, pk, id).catch(() => false)) return { error: "device" };
+    const gain = Math.min(xp, 20000); // mavjud o'yinchi telefondagi ballari bilan birinchi marta qo'shilganda
+    await env.DB.prepare("INSERT INTO players (id,name,total,wk,week,dy,dayxp,streak,claim,upd) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id, name, gain, wk, gain, dy, gain, streak, gain, now).run();
+    return { ok: true, gain, total: gain };
+  }
+  if (now - row.upd < 3000) return { error: "slow", total: row.total };
+  // Telefon xp ni mutlaq son sifatida yuboradi, javobdagi total ni qabul qiladi, shuning uchun telefon = server.
+  // Oshgan qism vaqtga qarab cheklanadi (odam soniyasiga ~4 balldan ko'p ishlay olmaydi; oflayn o'tgan vaqt ham hisobga olinadi),
+  // kamayish (xato uchun jarima) 300 gacha qabul qilinadi.
   const dayxp = row.dy === dy ? row.dayxp : 0, week = row.wk === wk ? row.week : 0;
-  const d = xp - row.claim; // musbat: yutuq (kunlik limit bilan), manfiy: xato uchun jarima (bir martada ko'pi bilan -100)
-  const gain = d >= 0 ? Math.max(0, Math.min(d, DAY_CAP - dayxp)) : Math.max(d, -100);
-  await env.DB.prepare("UPDATE players SET name=?, total=?, wk=?, week=?, dy=?, dayxp=?, streak=?, claim=?, upd=? WHERE id=?").bind(name, Math.max(0, row.total + gain), wk, Math.max(0, week + gain), dy, Math.max(0, dayxp + gain), streak, xp, now, id).run();
-  return { ok: true, gain };
+  const cap = Math.min(30000, 300 + Math.floor((4 * (now - row.upd)) / 1000));
+  const d = xp - row.total;
+  const gain = d > 0 ? Math.min(d, cap) : d >= -300 ? d : 0;
+  const nt = Math.max(0, row.total + gain);
+  if (gain !== 0 || row.streak !== streak || String(row.name) !== name) {
+    await env.DB.prepare("UPDATE players SET name=?, total=?, wk=?, week=?, dy=?, dayxp=?, streak=?, claim=?, upd=? WHERE id=?").bind(name, nt, wk, Math.max(0, week + gain), dy, Math.max(0, dayxp + Math.max(0, gain)), streak, nt, now, id).run();
+  }
+  if (pk) { try { await env.DB.prepare("UPDATE devices SET t=?, fh=? WHERE dh=? AND pid=?").bind(now, pk.fh, pk.dh, id).run(); } catch (e) {} }
+  if (gain > 0) await refConfirm(env, id, nt);
+  const me2 = gain > 0 ? await env.DB.prepare("SELECT total FROM players WHERE id=?").bind(id).first() : null;
+  return { ok: true, gain, total: me2 ? me2.total : nt };
+}
+const bkAt = new Map();
+async function bkPut(env, b) {
+  const id = cleanId(b && b.id), data = b && b.data;
+  if (!id || typeof data !== "string" || data.length > 150000) return { error: "bad" };
+  const t = Date.now(); if (t - (bkAt.get(id) || 0) < 20000) return { error: "slow" };
+  if (!(await env.DB.prepare("SELECT id FROM players WHERE id=?").bind(id).first())) return { error: "noplayer" };
+  bkAt.set(id, t);
+  await env.DB.prepare("INSERT OR REPLACE INTO bk (id,data,ts) VALUES (?,?,?)").bind(id, data, t).run();
+  return { ok: true };
 }
 async function lbTop(env, n, id) {
   const wk = weekKey();
@@ -353,6 +452,11 @@ async function lbTop(env, n, id) {
       const wx = "(CASE WHEN wk=? THEN week ELSE 0 END)";
       const rw = await env.DB.prepare("SELECT COUNT(*) AS c FROM players WHERE " + wx + ">? OR (" + wx + "=? AND lower(name)<?)").bind(wk, wxp, wk, wxp, nl).first();
       out.me = { name: me.name, total: me.total, week: wxp, streak: me.streak, rank_total: (rt ? rt.c : 0) + 1, rank_week: (rw ? rw.c : 0) + 1 };
+      try {
+        out.me.refcode = await ensureRef(env, id);
+        const rn = await env.DB.prepare("SELECT COUNT(*) AS c FROM refs WHERE rid=? AND st=1").bind(id).first();
+        out.me.refs = rn ? rn.c : 0;
+      } catch (e) {}
     }
   }
   return out;
@@ -370,6 +474,12 @@ export default {
         const ro = okOrigin ? origin : "";
         if (!(await dbInit(env))) return reply({ error: "db" }, 503, ro);
         try { return reply(await lbTop(env, Math.min(50, Math.max(0, parseInt(q.get("top")) || 0)), cleanId(q.get("id"))), 200, ro); }
+        catch (e) { return reply({ error: "db" }, 503, ro); }
+      }
+      if (q.has("bk")) {
+        const ro = okOrigin ? origin : "", bid = cleanId(q.get("bk"));
+        if (!bid || !(await dbInit(env))) return reply({ error: "db" }, 503, ro);
+        try { const r = await env.DB.prepare("SELECT data FROM bk WHERE id=?").bind(bid).first(); return reply({ data: r ? r.data : null }, 200, ro); }
         catch (e) { return reply({ error: "db" }, 503, ro); }
       }
       const { lanes, counts, tahlil } = await resolveLanes(env);
@@ -393,8 +503,16 @@ export default {
     try { body = await req.json(); } catch (e) { return reply({ error: "bad" }, 400, origin); }
     if (body && body.score && typeof body.score === "object") {
       if (!(await dbInit(env))) return reply({ error: "db" }, 503, origin);
-      try { return reply(await lbSubmit(env, body.score), 200, origin); }
+      try { return reply(await lbSubmit(env, body.score, ip), 200, origin); }
       catch (e) { return reply({ error: "db" }, 503, origin); }
+    }
+    if (body && body.backup && typeof body.backup === "object") {
+      if (!(await dbInit(env))) return reply({ error: "db" }, 503, origin);
+      try { return reply(await bkPut(env, body.backup), 200, origin); } catch (e) { return reply({ error: "db" }, 503, origin); }
+    }
+    if (body && body.dev && typeof body.dev === "object") {
+      try { if (await dbInit(env)) return reply(await refDevice(env, body.dev, ip), 200, origin); } catch (e) {}
+      return reply({ ok: true }, 200, origin);
     }
     if (body && body.stat && typeof body.stat === "object") {
       const st = await kvGet(env, "stat", {});
@@ -471,4 +589,4 @@ export default {
     return reply({ text }, 200, origin);
   },
 };
-// v8 - reyting: 0 XP li o'yinchilar ham ko'rinadi
+// v10 - telefon = server (mutlaq jami), taklif (qurilma tekshiruvi), bulut zaxira
