@@ -300,26 +300,33 @@ function cleanName(n) {
   return BAD.test(t) ? "" : s;
 }
 function cleanId(x) { const id = String(x || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return /^[A-Z0-9]{8}$/.test(id) ? id : ""; }
+let lastErr = "";
+const em = (e) => String((e && e.message) || e).slice(0, 160);
 async function dbInit(env) {
   if (dbReady) return true;
-  if (!env.DB) return false;
+  if (!env.DB) { lastErr = "DB ulanmagan (wrangler.toml d1_databases)"; return false; }
   try {
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, wk TEXT NOT NULL DEFAULT '', week INTEGER NOT NULL DEFAULT 0, dy TEXT NOT NULL DEFAULT '', dayxp INTEGER NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 0, claim INTEGER NOT NULL DEFAULT 0, upd INTEGER NOT NULL DEFAULT 0)").run();
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS devices (dh TEXT PRIMARY KEY, sh TEXT, ih TEXT, pid TEXT, t INTEGER NOT NULL DEFAULT 0)").run();
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS refs (pid TEXT PRIMARY KEY, rid TEXT NOT NULL, st INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_dev_sh ON devices(sh, ih)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_ref_rid ON refs(rid, st)").run();
-    try { await env.DB.prepare("ALTER TABLE players ADD COLUMN refcode TEXT").run(); } catch (e) {}
-    try { await env.DB.prepare("ALTER TABLE devices ADD COLUMN fh TEXT").run(); } catch (e) {}
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_dev_fh ON devices(sh, fh)").run();
-    await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS i_refcode ON players(refcode)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_total ON players(total DESC)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_week ON players(wk, week DESC)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS i_name ON players(lower(name))").run();
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS bk (id TEXT PRIMARY KEY, data TEXT NOT NULL, ts INTEGER NOT NULL)").run();
-    dbReady = true;
-    return true;
-  } catch (e) { return false; }
+  } catch (e) { lastErr = "players: " + em(e); return false; }
+  const rest = [
+    "CREATE TABLE IF NOT EXISTS devices (dh TEXT PRIMARY KEY, sh TEXT, ih TEXT, pid TEXT, t INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS refs (pid TEXT PRIMARY KEY, rid TEXT NOT NULL, st INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS bk (id TEXT PRIMARY KEY, data TEXT NOT NULL, ts INTEGER NOT NULL)",
+    "ALTER TABLE players ADD COLUMN refcode TEXT",
+    "ALTER TABLE devices ADD COLUMN fh TEXT",
+    "CREATE INDEX IF NOT EXISTS i_dev_sh ON devices(sh, ih)",
+    "CREATE INDEX IF NOT EXISTS i_ref_rid ON refs(rid, st)",
+    "CREATE INDEX IF NOT EXISTS i_dev_fh ON devices(sh, fh)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS i_refcode ON players(refcode)",
+    "CREATE INDEX IF NOT EXISTS i_total ON players(total DESC)",
+    "CREATE INDEX IF NOT EXISTS i_week ON players(wk, week DESC)",
+    "CREATE INDEX IF NOT EXISTS i_name ON players(lower(name))",
+  ];
+  let bad = "";
+  for (const q of rest) { try { await env.DB.prepare(q).run(); } catch (e) { if (!/^ALTER/.test(q)) bad = q.slice(0, 40) + ": " + em(e); } }
+  lastErr = bad;
+  dbReady = true;
+  return true;
 }
 async function sha(env, x) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode((env.REF_SALT || "lugat-ref") + "|" + x));
@@ -472,20 +479,20 @@ export default {
       const q = new URL(req.url).searchParams;
       if (q.has("top")) {
         const ro = okOrigin ? origin : "";
-        if (!(await dbInit(env))) return reply({ error: "db" }, 503, ro);
+        if (!(await dbInit(env))) return reply({ error: "db", why: lastErr }, 503, ro);
         try { return reply(await lbTop(env, Math.min(50, Math.max(0, parseInt(q.get("top")) || 0)), cleanId(q.get("id"))), 200, ro); }
-        catch (e) { return reply({ error: "db" }, 503, ro); }
+        catch (e) { lastErr = em(e); return reply({ error: "db", why: lastErr }, 503, ro); }
       }
       if (q.has("bk")) {
         const ro = okOrigin ? origin : "", bid = cleanId(q.get("bk"));
         if (!bid || !(await dbInit(env))) return reply({ error: "db" }, 503, ro);
         try { const r = await env.DB.prepare("SELECT data FROM bk WHERE id=?").bind(bid).first(); return reply({ data: r ? r.data : null }, 200, ro); }
-        catch (e) { return reply({ error: "db" }, 503, ro); }
+        catch (e) { lastErr = em(e); return reply({ error: "db", why: lastErr }, 503, ro); }
       }
       const { lanes, counts, tahlil } = await resolveLanes(env);
       if (q.has("vocab")) return new Response(JSON.stringify({ v: await kvGet(env, "vocab", []), tips: await kvGet(env, "tips", {}) }), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" } });
       if (q.has("grow")) return reply(await grow(env, ctx), 200, "");
-      if (q.has("status")) return reply({ kalitlar: counts, noma_lum_tavsif: tahlil, oxirgi_xatolar: lastCodes }, 200, "");
+      if (q.has("status")) { const dbok = await dbInit(env); return reply({ kalitlar: counts, noma_lum_tavsif: tahlil, oxirgi_xatolar: lastCodes, baza: dbok ? (lastErr || "ok") : "XATO: " + lastErr }, 200, ""); }
       if (q.has("test")) return reply({ kalitlar: counts, noma_lum_tavsif: tahlil, natija: await runTest(lanes, ctx) }, 200, "");
       return new Response("ok");
     }
@@ -502,13 +509,13 @@ export default {
     let body;
     try { body = await req.json(); } catch (e) { return reply({ error: "bad" }, 400, origin); }
     if (body && body.score && typeof body.score === "object") {
-      if (!(await dbInit(env))) return reply({ error: "db" }, 503, origin);
+      if (!(await dbInit(env))) return reply({ error: "db", why: lastErr }, 503, origin);
       try { return reply(await lbSubmit(env, body.score, ip), 200, origin); }
-      catch (e) { return reply({ error: "db" }, 503, origin); }
+      catch (e) { lastErr = em(e); return reply({ error: "db", why: lastErr }, 503, origin); }
     }
     if (body && body.backup && typeof body.backup === "object") {
-      if (!(await dbInit(env))) return reply({ error: "db" }, 503, origin);
-      try { return reply(await bkPut(env, body.backup), 200, origin); } catch (e) { return reply({ error: "db" }, 503, origin); }
+      if (!(await dbInit(env))) return reply({ error: "db", why: lastErr }, 503, origin);
+      try { return reply(await bkPut(env, body.backup), 200, origin); } catch (e) { lastErr = em(e); return reply({ error: "db", why: lastErr }, 503, origin); }
     }
     if (body && body.dev && typeof body.dev === "object") {
       try { if (await dbInit(env)) return reply(await refDevice(env, body.dev, ip), 200, origin); } catch (e) {}
