@@ -7,11 +7,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Lug’at">
+<meta name="apple-mobile-web-app-title" content="Sam">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
-<title>Ingliz tili lug’at daftari</title>
+<title>Sam: ingliz tili</title>
 <style>
 :root{--bg:linear-gradient(160deg,#e8effa 0%,#f6f3ee 55%,#e6eef9 100%);--paper:#ffffff;--ink:#111114;--muted:#4a4a55;--line:#e1e5ee;--margin:transparent;--accent:#0b3fa8;--tj:#8a3a12;--btn:#eef3fc;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light dark}
@@ -1038,7 +1038,7 @@ function home(){
  today();var pct=Math.min(100,S.txp*2);
  el.innerHTML='<div class="lw"><div class="lh"><button id="lx" aria-label="Chiqish">✕</button><b style="font-size:1.2rem">Kunlik test</b></div><div class="lb"><div class="lst"><span>🔥 '+S.streak+'</span><span data-st="'+STARS()+'">⭐ '+fmtS(STARS())+'</span></div><div class="lq">Bugungi maqsad: '+Math.min(50,S.txp)+' / 50 XP</div><div class="lp"><i style="width:'+pct+'%"></i></div><p style="text-align:center;color:var(--muted)">Qiyin so’zlar: '+weak().length+' · Serverdan yangi so’zlar: '+EX.length+'. Dastur xatolaringizdan o’rganadi va qiyin so’zlarni ko’proq so’raydi. Testlar cheksiz.</p>'+(navigator.onLine===false?'<p style="text-align:center;font-weight:700">📴 Oflayn: test internetsiz ishlaydi. XP internet qaytganda reytingga yoziladi.</p>':'')+'<button class="prim" id="lgo" style="height:56px;font-size:1.15rem">Boshlash</button><div id="lbx"></div></div></div>';
  document.getElementById("lx").onclick=close;document.getElementById("lgo").onclick=start;el.querySelector(".lb").classList.add("lscr");lbDraw();lbSend();sentFill()}
-var APP_VER="2026-12-06x";
+var APP_VER="2026-12-06y";
 var LB={id:"",name:""},lbN=20,lbTab="week",lgN=0;
 try{LB=Object.assign(LB,JSON.parse(localStorage.getItem("luglb")||"{}"))}catch(e){}
 function lbSave(){try{localStorage.setItem("luglb",JSON.stringify(LB))}catch(e){}}

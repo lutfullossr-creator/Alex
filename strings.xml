@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sam</string>
+    <!-- GitHub Actions bu manzilni avtomatik almashtiradi -->
+    <string name="start_url" translatable="false">https://YOUR_USER.github.io/YOUR_REPO/</string>
+</resources>

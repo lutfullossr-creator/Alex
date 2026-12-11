@@ -1,5 +1,6 @@
 name: Drive sync
-# Google Drive "Lugat" papkasidagi yangi fayllarni har 10 daqiqada GitHub'ga yuklaydi.
+# Drive "Lugat/versiyalar" papkasidagi eng yangi fayllarni har 10 daqiqada GitHub'ga yuklaydi (PROTOKOL.md nomlash qoidasi bo'yicha).
+# Yuklangach Cloudflare worker va GitHub Pages o'zi deploy qiladi.
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -23,56 +24,85 @@ jobs:
         id: sync
         env:
           KEY: ${{ secrets.GDRIVE_API_KEY }}
-          FOLDER: 1zByCM2v_UUYgU27CgMbSAH6UUnMFhPzl
+          FOLDER: 1euXz_ybT_pgceCF0-inY0n4iNTgLTHcm
         run: |
           python3 - <<'PY'
-          import datetime, json, os, re, subprocess, sys, tempfile, urllib.parse, urllib.request
+          import datetime, json, os, re, subprocess, sys, tempfile, urllib.error, urllib.parse, urllib.request
           KEY = os.environ.get("KEY", "").strip()
-          FOLDER = os.environ["FOLDER"]
-          ALLOW = {"index.html", "worker.js", "sw.js", "manifest.webmanifest", "HANDOFF.md", "wrangler.toml", "icon-180.png", "icon-192.png", "icon-512.png"}
+          ROOT = os.environ["FOLDER"]
           if not KEY:
               print("GDRIVE_API_KEY secret qo'yilmagan, o'tkazib yuborildi."); sys.exit(0)
+          # Drive'dagi fayl nomi -> (repodagi nom, versiya kaliti)
+          FAMILIES = [
+              (re.compile(r"^index_(\d{4}-\d{2}-\d{2}[a-z]*)\.html$"), "index.html", lambda m: m.group(1)),
+              (re.compile(r"^worker_v(\d+)\.js$"), "worker.js", lambda m: int(m.group(1))),
+              (re.compile(r"^sw_v(\d+)\.js$"), "sw.js", lambda m: int(m.group(1))),
+              (re.compile(r"^wrangler_v(\d+)\.toml$"), "wrangler.toml", lambda m: int(m.group(1))),
+              (re.compile(r"^HANDOFF_(\d{4}-\d{2}-\d{2}[a-z]*)\.md$"), "HANDOFF.md", lambda m: m.group(1)),
+          ]
           def get(url):
-              return urllib.request.urlopen(url, timeout=60).read()
+              try:
+                  return urllib.request.urlopen(url, timeout=60).read()
+              except urllib.error.HTTPError as e:
+                  if e.code in (403, 404):
+                      print("::error::Drive papkasiga kirib bo'lmadi (%s). Papka 'Anyone with the link' (havola bilan ko'rish) bo'lishi va API kalit to'g'ri bo'lishi kerak." % e.code)
+                      sys.exit(0)
+                  raise
           def sh(*a):
               return subprocess.run(a, capture_output=True, text=True)
+          def ls(q):
+              out, tok = [], ""
+              while True:
+                  u = "https://www.googleapis.com/drive/v3/files?q=%s&fields=nextPageToken,files(id,name,createdTime)&pageSize=200&key=%s%s" % (urllib.parse.quote(q), KEY, ("&pageToken=" + tok) if tok else "")
+                  j = json.loads(get(u)); out += j.get("files", []); tok = j.get("nextPageToken", "")
+                  if not tok: return out
+          def appver(t):
+              m = re.search(r'APP_VER\s*=\s*"([^"]+)"', t); return m.group(1) if m else ""
           def valid(name, data):
               if len(data) < 10: return "bo'sh"
               d = tempfile.mkdtemp()
-              if name.endswith(".png"): return None if data[:8] == b"\x89PNG\r\n\x1a\n" else "PNG emas"
-              if name.endswith(".webmanifest"):
-                  try: json.loads(data); return None
-                  except Exception as e: return "JSON xato: %s" % e
+              if name.endswith(".toml"):
+                  return None if b"main" in data and b"name" in data else "wrangler.toml to'liq emas"
+              if name.endswith(".md"): return None
               if name in ("worker.js", "sw.js"):
+                  if name == "worker.js" and (b"export default" not in data or b"fetch(" not in data): return "worker.js to'liq emas"
                   p = os.path.join(d, "x.mjs"); open(p, "wb").write(data)
                   r = sh("node", "--check", p); return None if r.returncode == 0 else r.stderr[:300]
               if name == "index.html":
                   t = data.decode("utf-8", "replace")
-                  if "</html>" not in t or "APP_VER" not in t: return "index.html to'liq emas"
+                  if "</html>" not in t or not appver(t): return "index.html to'liq emas yoki APP_VER yo'q"
+                  cur = open("index.html", encoding="utf-8").read() if os.path.exists("index.html") else ""
+                  if cur and appver(cur) >= appver(t): return "APP_VER (%s) repodagidan (%s) yangi emas" % (appver(t), appver(cur))
                   for i, m in enumerate(re.findall(r"<script(?![^>]*src=)[^>]*>([\s\S]*?)</script>", t)):
                       p = os.path.join(d, "s%d.js" % i); open(p, "w", encoding="utf-8").write(m)
                       r = sh("node", "--check", p)
                       if r.returncode: return "script %d: %s" % (i, r.stderr[:300])
               return None
-          q = urllib.parse.quote("'%s' in parents and trashed=false" % FOLDER)
-          lst = json.loads(get("https://www.googleapis.com/drive/v3/files?q=%s&fields=files(id,name,modifiedTime)&pageSize=100&key=%s" % (q, KEY)))["files"]
+          vf = ls("'%s' in parents and name='versiyalar' and mimeType='application/vnd.google-apps.folder' and trashed=false" % ROOT)
+          if not vf:
+              print("::warning::Drive'da 'versiyalar' papkasi topilmadi."); sys.exit(0)
+          files = ls("'%s' in parents and trashed=false" % vf[0]["id"])
           state = json.load(open(".drive-sync.json")) if os.path.exists(".drive-sync.json") else {}
           latest = {}
-          for f in lst:
-              if f["name"] in ALLOW and (f["name"] not in latest or f["modifiedTime"] > latest[f["name"]]["modifiedTime"]): latest[f["name"]] = f
+          for f in files:
+              for rx, target, key in FAMILIES:
+                  m = rx.match(f["name"])
+                  if m:
+                      k = key(m)
+                      if target not in latest or k > latest[target][0]: latest[target] = (k, f)
           changed = []
-          for name, f in sorted(latest.items()):
-              if state.get(name) == f["id"]: continue
-              gt = sh("git", "log", "-1", "--format=%cI", "--", name).stdout.strip()
-              dm = datetime.datetime.fromisoformat(f["modifiedTime"].replace("Z", "+00:00"))
+          for target, (k, f) in sorted(latest.items()):
+              if state.get(target) == f["id"]: continue
+              gt = sh("git", "log", "-1", "--format=%cI", "--", target).stdout.strip()
+              dm = datetime.datetime.fromisoformat(f["createdTime"].replace("Z", "+00:00"))
               if gt and dm <= datetime.datetime.fromisoformat(gt):
-                  print("O'tkazildi (GitHub'dagi nusxa yangiroq):", name); state[name] = f["id"]; continue
+                  print("O'tkazildi (GitHub'dagi nusxa yangiroq):", target, "<-", f["name"]); state[target] = f["id"]; continue
               data = get("https://www.googleapis.com/drive/v3/files/%s?alt=media&key=%s" % (f["id"], KEY))
-              err = valid(name, data)
+              err = valid(target, data)
               if err:
-                  print("::warning::%s tekshiruvdan o'tmadi: %s" % (name, err)); continue
-              open(name, "wb").write(data); state[name] = f["id"]; changed.append(name)
-              print("Yangilandi:", name)
+                  print("::warning::%s (%s) tekshiruvdan o'tmadi: %s" % (target, f["name"], err)); state[target] = f["id"]; continue
+              open(target, "wb").write(data); state[target] = f["id"]; changed.append("%s<-%s" % (target, f["name"]))
+              print("Yangilandi:", target, "<-", f["name"])
           json.dump(state, open(".drive-sync.json", "w"), indent=1, sort_keys=True)
           if changed:
               open(os.environ.get("GITHUB_OUTPUT", "/dev/null"), "a").write("msg=Drive sync: %s\n" % ", ".join(changed))
